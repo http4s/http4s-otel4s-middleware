@@ -27,7 +27,7 @@ import org.typelevel.otel4s.trace.Tracer
 
 class ServerMiddlewareOtelJavaTests extends CatsEffectSuite {
 
-  test("inner middleware can add attributes to the server span") {
+  test("can add attributes to the server span inside the middleware") {
     TracesTestkit.inMemory[IO]().use { testkit =>
       testkit.tracerProvider.get("test").flatMap { implicit tracer: Tracer[IO] =>
         val reqAttr = Attribute("request_id", "req-123")
