@@ -19,9 +19,9 @@ package otel4s.middleware.trace.server
 
 import cats.effect.IO
 import fs2.Stream
+import io.opentelemetry.api.common.AttributeKey
 import munit.CatsEffectSuite
 import org.typelevel.otel4s.Attribute
-import io.opentelemetry.api.common.AttributeKey
 import org.typelevel.otel4s.oteljava.testkit.trace.TracesTestkit
 import org.typelevel.otel4s.trace.Tracer
 
