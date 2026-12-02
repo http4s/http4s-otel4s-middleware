@@ -36,9 +36,7 @@ import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.metrics.MeterProvider
 import org.typelevel.otel4s.trace.Span
-import org.typelevel.otel4s.trace.SpanFinalizer
 import org.typelevel.otel4s.trace.SpanKind
-import org.typelevel.otel4s.trace.SpanOps
 import org.typelevel.otel4s.trace.StatusCode
 import org.typelevel.otel4s.trace.Tracer
 
@@ -99,7 +97,7 @@ private[client] final class ClientInstrumentationMiddleware[
   private def startSpan(
       request: Request[F],
       start: ExchangeCompletion.Started,
-  ): F[(SpanOps.Res[F], F[Unit])] = {
+  ): F[Span[F]] = {
     val provider = tracingConfig.spanDataProvider
     val noBody = request.withBodyStream(Stream.empty)
     val shared = provider.processSharedData(noBody)
@@ -108,10 +106,8 @@ private[client] final class ClientInstrumentationMiddleware[
       .withSpanKind(SpanKind.Client)
       .addAttributes(provider.requestAttributes(noBody, shared))
       .withStartTimestamp(start.timestamp)
-      .withFinalizationStrategy(SpanFinalizer.Strategy.empty)
       .build
-      .resource
-      .allocated
+      .startUnmanaged
   }
 
   private def startExchange(
@@ -122,16 +118,14 @@ private[client] final class ClientInstrumentationMiddleware[
   ): F[Exchange[F]] =
     for {
       start <- ExchangeCompletion.started[F]
-      allocated <-
-        if (traced) startSpan(request, start).map(_.some)
-        else none[(SpanOps.Res[F], F[Unit])].pure[F]
-      runInContext <- allocated.fold(ContextManager[F].captureScope) { case (res, _) =>
-        res.trace(ContextManager[F].captureScope)
+      span <- if (traced) startSpan(request, start).map(_.some) else none[Span[F]].pure[F]
+      runInContext <- span.fold(ContextManager[F].captureScope) { span =>
+        Tracer[F].childScope(span.context)(ContextManager[F].captureScope)
       }
-      tracing <- allocated.traverse { case (res, release) =>
+      tracing <- span.traverse { span =>
         Ref
           .of[F, Option[Response[F]]](None)
-          .map(response => new TraceRecording(res.span, release, response, prelude, tracingConfig))
+          .map(response => new TraceRecording(span, response, prelude, tracingConfig))
       }
       recording <- Temporal[F].unit
         .flatMap(_ =>
@@ -139,7 +133,8 @@ private[client] final class ClientInstrumentationMiddleware[
           else none[ClientMetricsRecorder.Exchange[F]].pure[F]
         )
         .onError { case _ =>
-          runInContext(allocated.traverse_ { case (_, release) => release })
+          Temporal[F].realTime
+            .flatMap(timestamp => runInContext(span.traverse_(_.end(timestamp))))
         }
       completion <- ExchangeCompletion.create[F](
         start,
@@ -168,7 +163,6 @@ private[client] object ClientInstrumentationMiddleware {
   /** Stores the response without its body. Ends the span even if recording attributes fails. */
   private final class TraceRecording[F[_]: Temporal](
       span: Span[F],
-      release: F[Unit],
       response: Ref[F, Option[Response[F]]],
       request: RequestPrelude,
       config: ClientTracingConfig,
@@ -191,7 +185,7 @@ private[client] object ClientInstrumentationMiddleware {
         _ <- span.addAttributes(attributes)
         _ <- span.setStatus(StatusCode.Error).whenA(statusError || terminal.error.nonEmpty)
         _ <- terminal.error.traverse_(cause => span.recordException(cause))
-      } yield ()).guarantee(release)
+      } yield ()).guarantee(span.end(terminal.timestamp))
     }
   }
 

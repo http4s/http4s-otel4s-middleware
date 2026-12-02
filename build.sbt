@@ -277,9 +277,6 @@ lazy val tests = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       "org.typelevel" %%% "otel4s-semconv-metrics-experimental" % otel4sV % Test,
     ),
   )
-  .jvmSettings(
-    libraryDependencies += "org.typelevel" %% "otel4s-oteljava-testkit" % otel4sV % Test
-  )
   .jsSettings(sharedJsTestSettings)
 
 lazy val examples = project

@@ -24,7 +24,7 @@ import cats.syntax.all._
 
 import scala.concurrent.duration.FiniteDuration
 
-/** One terminal outcome and elapsed duration, recorded before finalization. */
+/** One terminal fact and clock snapshot, recorded before finalization. */
 private[middleware] final class ExchangeCompletion[F[_]: Temporal] private (
     start: ExchangeCompletion.Started,
     claimed: Ref[F, Boolean],
@@ -33,7 +33,7 @@ private[middleware] final class ExchangeCompletion[F[_]: Temporal] private (
     end: ExchangeCompletion.Terminal => F[Unit],
 ) {
 
-  /** First caller selects the outcome and elapsed duration; losing calls join its commit. */
+  /** First caller selects the outcome and timestamps; losing calls join its commit. */
   def finish(error: Option[Throwable]): F[Unit] = Temporal[F].uncancelable { _ =>
     claimed
       .getAndSet(true)
@@ -46,7 +46,8 @@ private[middleware] final class ExchangeCompletion[F[_]: Temporal] private (
   private def recordAndEnd(error: Option[Throwable]): F[Unit] =
     for {
       monotonic <- Temporal[F].monotonic
-      terminal = ExchangeCompletion.Terminal(error, monotonic - start.monotonic)
+      timestamp <- Temporal[F].realTime
+      terminal = ExchangeCompletion.Terminal(error, monotonic - start.monotonic, timestamp)
       _ <- Temporal[F].unit
         .flatMap(_ => record(terminal))
         .guarantee(Temporal[F].unit.flatMap(_ => end(terminal)))
@@ -59,6 +60,7 @@ private[middleware] object ExchangeCompletion {
   final case class Terminal(
       error: Option[Throwable],
       elapsed: FiniteDuration,
+      timestamp: FiniteDuration,
   )
 
   def started[F[_]: Temporal]: F[Started] =

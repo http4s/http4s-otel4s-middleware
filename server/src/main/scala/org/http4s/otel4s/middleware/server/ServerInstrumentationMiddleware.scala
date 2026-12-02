@@ -36,9 +36,7 @@ import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.metrics.MeterProvider
 import org.typelevel.otel4s.trace.Span
-import org.typelevel.otel4s.trace.SpanFinalizer
 import org.typelevel.otel4s.trace.SpanKind
-import org.typelevel.otel4s.trace.SpanOps
 import org.typelevel.otel4s.trace.StatusCode
 import org.typelevel.otel4s.trace.Tracer
 
@@ -101,10 +99,7 @@ private[server] final class ServerInstrumentationMiddleware[
       }
     else response.pure[F]
 
-  private def startSpan(
-      request: Request[F],
-      start: ExchangeCompletion.Started,
-  ): F[(SpanOps.Res[F], F[Unit])] = {
+  private def startSpan(request: Request[F], start: ExchangeCompletion.Started): F[Span[F]] = {
     val provider = tracingConfig.spanDataProvider
     val noBody = request.withBodyStream(Stream.empty)
     val shared = provider.processSharedData(noBody)
@@ -113,10 +108,8 @@ private[server] final class ServerInstrumentationMiddleware[
       .withSpanKind(SpanKind.Server)
       .addAttributes(provider.requestAttributes(noBody, shared))
       .withStartTimestamp(start.timestamp)
-      .withFinalizationStrategy(SpanFinalizer.Strategy.empty)
       .build
-      .resource
-      .allocated
+      .startUnmanaged
   }
 
   private def startExchange(
@@ -126,23 +119,19 @@ private[server] final class ServerInstrumentationMiddleware[
       traced: Boolean,
   ): F[Exchange[F]] = for {
     start <- ExchangeCompletion.started[F]
-    allocated <-
-      if (traced) startSpan(request, start).map(_.some)
-      else none[(SpanOps.Res[F], F[Unit])].pure[F]
-    runInContext <- allocated.fold(ContextManager[F].captureScope) { case (res, _) =>
-      res.trace(ContextManager[F].captureScope)
+    span <- if (traced) startSpan(request, start).map(_.some) else none[Span[F]].pure[F]
+    runInContext <- span.fold(ContextManager[F].captureScope) { span =>
+      Tracer[F].childScope(span.context)(ContextManager[F].captureScope)
     }
     response <- Ref.of[F, Option[Response[F]]](None)
-    tracing = allocated.map { case (res, release) =>
-      new TraceRecording(res.span, release, response, prelude, tracingConfig)
-    }
+    tracing = span.map(new TraceRecording(_, response, prelude, tracingConfig))
     recording <- Temporal[F].unit
       .flatMap { _ =>
         if (metered) runInContext(recorder.start(request, prelude)).map(_.some)
         else none[ServerMetricsRecorder.Exchange[F]].pure[F]
       }
       .onError { case _ =>
-        runInContext(allocated.traverse_ { case (_, release) => release })
+        Temporal[F].realTime.flatMap(timestamp => runInContext(span.traverse_(_.end(timestamp))))
       }
     completion <- ExchangeCompletion.create[F](
       start,
@@ -175,7 +164,6 @@ private[server] object ServerInstrumentationMiddleware {
   /** Records response attributes and ends the span, including when a callback fails. */
   private final class TraceRecording[F[_]: Temporal](
       span: Span[F],
-      release: F[Unit],
       response: Ref[F, Option[Response[F]]],
       request: RequestPrelude,
       config: ServerTracingConfig,
@@ -193,7 +181,7 @@ private[server] object ServerInstrumentationMiddleware {
         _ <- span.addAttributes(attributes)
         _ <- span.setStatus(StatusCode.Error).whenA(statusError || terminal.error.nonEmpty)
         _ <- terminal.error.traverse_(cause => span.recordException(cause))
-      } yield ()).guarantee(release)
+      } yield ()).guarantee(span.end(terminal.timestamp))
     }
   }
 

@@ -26,7 +26,7 @@ import scala.concurrent.duration._
 
 class ExchangeCompletionTest extends CatsEffectSuite {
   test(
-    "first completion owns one outcome and duration; concurrent callers await recording and end"
+    "first completion owns one outcome and timestamp; concurrent callers await recording and end"
   ) {
     TestControl.executeEmbed {
       val firstError = new IllegalStateException("source")
@@ -62,6 +62,7 @@ class ExchangeCompletionTest extends CatsEffectSuite {
         assertEquals(recorded.size, 1)
         assertEquals(recorded.head.error, Some(firstError))
         assertEquals(recorded.head.elapsed, 2.seconds)
+        assertEquals(recorded.head.timestamp, started.timestamp + 2.seconds)
         assertEquals(ended, recorded)
       }
     }
