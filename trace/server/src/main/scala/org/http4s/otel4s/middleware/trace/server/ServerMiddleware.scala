@@ -26,7 +26,6 @@ import cats.effect.kernel.Outcome
 import cats.effect.kernel.Resource
 import cats.effect.syntax.all._
 import cats.syntax.all._
-import cats.~>
 import org.http4s.Status.ServerError
 import org.http4s.headers.Host
 import org.http4s.headers.`User-Agent`
@@ -194,7 +193,7 @@ object ServerMiddleware {
               }
             ).flatMap { case (res, release) =>
               val span = res.span
-              Tracer[F].mapK[G].childScope(span.context) {
+              kt.limitedMapK {
                 poll(f.run(req))
                   .map { resp =>
                     val out =
@@ -202,12 +201,8 @@ object ServerMiddleware {
                         resp,
                         allowedResponseHeaders,
                       ) ++ additionalResponseAttributes(resp.responsePrelude)
-                    val propagateScope = new (F ~> F) {
-                      def apply[A](fa: F[A]): F[A] =
-                        Tracer[F].childScope(span.context)(fa)
-                    }
                     resp.pipeBodyThrough {
-                      _.translate(propagateScope)
+                      _.translate(res.trace)
                         .onFinalizeCaseWeak {
                           case Resource.ExitCase.Succeeded =>
                             span.addAttributes(out) >>
@@ -242,7 +237,7 @@ object ServerMiddleware {
                           release
                       )
                   }
-              }
+              }(res.trace)
             }
           }
         }
