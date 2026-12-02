@@ -117,7 +117,7 @@ lazy val `trace-server` = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     ),
   )
   .jvmSettings(
-    libraryDependencies += "org.typelevel" %% "otel4s-oteljava-testkit" % otel4sV % Test,
+    libraryDependencies += "org.typelevel" %% "otel4s-oteljava-testkit" % otel4sV % Test
   )
 
 lazy val examples = project
