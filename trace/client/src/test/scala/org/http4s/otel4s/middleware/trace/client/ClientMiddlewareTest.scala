@@ -176,6 +176,36 @@ class ClientMiddlewareTest extends CatsEffectSuite {
       }
   }
 
+  test("buildWithTracer builds without an effect, using the given tracer") {
+    TracesTestkit
+      .inMemory[IO]()
+      .use { testkit =>
+        implicit val TP: TracerProvider[IO] = testkit.tracerProvider
+        for {
+          tracer <- ClientMiddleware.tracer[IO]
+          _ <- {
+            val client = ClientMiddleware
+              .builder[IO](ClientSpanDataProvider.openTelemetry(MinimalRedactor))
+              .buildWithTracer(tracer)
+              .wrapClient(
+                Client.fromHttpApp[IO](HttpApp[IO](_ => IO.pure(Response[IO](Status.Ok))))
+              )
+            client.run(Request[IO](Method.GET, uri"http://localhost/")).use(_.body.compile.drain)
+          }
+          spans <- testkit.finishedSpans
+        } yield {
+          assertEquals(spans.map(_.name), List("GET"))
+          spans.foreach { span =>
+            assertEquals(span.instrumentationScope.name, "org.http4s.otel4s.middleware.client")
+            assertEquals(
+              span.instrumentationScope.version,
+              Some(org.http4s.otel4s.middleware.BuildInfo.version),
+            )
+          }
+        }
+      }
+  }
+
   test("allows manipulating spans from inner clients") {
     TracesTestkit
       .inMemory[IO]()
