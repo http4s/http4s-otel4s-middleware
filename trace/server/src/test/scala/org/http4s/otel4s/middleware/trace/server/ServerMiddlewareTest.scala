@@ -22,6 +22,7 @@ import cats.data.OptionT
 import cats.effect.IO
 import cats.effect.MonadCancelThrow
 import cats.effect.testkit.TestControl
+import cats.syntax.foldable._
 import cats.mtl.LiftKind
 import munit.CatsEffectSuite
 import org.http4s.otel4s.middleware.ErrorClassifier
@@ -721,6 +722,38 @@ class ServerMiddlewareTest extends CatsEffectSuite {
             }
         }
     }
+  }
+
+  test("buildWithTracer builds without an effect, using the given tracer") {
+    TracesTestkit
+      .inMemory[IO]()
+      .use { testkit =>
+        implicit val TP: TracerProvider[IO] = testkit.tracerProvider
+        for {
+          tracer <- ServerMiddleware.tracer[IO]
+          builder = ServerMiddleware.builder[IO](ServerSpanDataProvider.openTelemetry(NoopRedactor))
+          // two middlewares from one tracer, both built purely
+          apps = List("first", "second").map { body =>
+            builder
+              .buildWithTracer(tracer)
+              .wrapHttpApp(HttpApp[IO](_ => IO.pure(Response[IO](Status.Ok).withEntity(body))))
+          }
+          _ <- apps.traverse_(
+            _.run(Request[IO](uri = uri"http://localhost/")).flatMap(_.body.compile.drain)
+          )
+          spans <- testkit.finishedSpans
+        } yield {
+          assertEquals(spans.size, 2)
+          spans.foreach { span =>
+            assertEquals(span.name, "GET")
+            assertEquals(span.instrumentationScope.name, "org.http4s.otel4s.middleware.server")
+            assertEquals(
+              span.instrumentationScope.version,
+              Some(org.http4s.otel4s.middleware.BuildInfo.version),
+            )
+          }
+        }
+      }
   }
 
   test("accepts legacy policy values through all builder setters") {

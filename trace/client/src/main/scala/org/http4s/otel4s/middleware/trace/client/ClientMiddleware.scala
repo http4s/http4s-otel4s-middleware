@@ -206,13 +206,21 @@ object ClientMiddleware {
       *         [[org.http4s.client.Client `Client`s]] to add tracing
       */
     def build: F[ClientMiddleware[F]] =
-      for {
-        tracer <- tracerProvider
-          .tracer("org.http4s.otel4s.middleware.client")
-          .withVersion(org.http4s.otel4s.middleware.BuildInfo.version)
-          .withSchemaUrl("https://opentelemetry.io/schemas/1.30.0")
-          .get
-      } yield new Impl(
+      ClientMiddleware.tracer[F].map(buildWithTracer)
+
+    /** Like [[build]], but uses the given tracer instead of acquiring one
+      * from the `TracerProvider`, so the middleware is built without an
+      * effect.
+      *
+      * @note [[build]] uses the tracer from [[ClientMiddleware.tracer]];
+      *       prefer that one, so spans keep this library's instrumentation
+      *       scope, unless you have a reason to deviate from it.
+      *
+      * @return a middleware that can wrap
+      *         [[org.http4s.client.Client `Client`s]] to add tracing
+      */
+    def buildWithTracer(tracer: Tracer[F]): ClientMiddleware[F] =
+      new Impl(
         tracer = tracer,
         spanDataProvider = spanDataProvider,
         errorClassifier = errorClassifier,
@@ -220,6 +228,18 @@ object ClientMiddleware {
         perRequestTracingFilter = perRequestTracingFilter,
       )
   }
+
+  /** @return the tracer that [[Builder.build]] uses: one with this
+    *         library's instrumentation scope (name, version and schema URL).
+    *         Acquire it once and pass it to [[Builder.buildWithTracer]] to
+    *         build any number of middlewares without an effect.
+    */
+  def tracer[F[_]](implicit tracerProvider: TracerProvider[F]): F[Tracer[F]] =
+    tracerProvider
+      .tracer("org.http4s.otel4s.middleware.client")
+      .withVersion(org.http4s.otel4s.middleware.BuildInfo.version)
+      .withSchemaUrl("https://opentelemetry.io/schemas/1.30.0")
+      .get
 
   /** @return a [[`Builder`]] that uses the given [[`SpanDataProvider`]]
     * @see [[ClientSpanDataProvider.openTelemetry]] for creating OpenTelemetry-

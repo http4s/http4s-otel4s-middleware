@@ -258,13 +258,23 @@ object ServerMiddleware {
       *         [[org.http4s.Http `Http`]] instances to add tracing
       */
     def build: F[ServerMiddleware[F]] =
-      for {
-        tracer <- tracerProvider
-          .tracer("org.http4s.otel4s.middleware.server")
-          .withVersion(org.http4s.otel4s.middleware.BuildInfo.version)
-          .withSchemaUrl("https://opentelemetry.io/schemas/1.30.0")
-          .get
-      } yield new Impl(
+      ServerMiddleware.tracer[F].map(buildWithTracer)
+
+    /** Like [[build]], but uses the given tracer instead of acquiring one
+      * from the `TracerProvider`, so the middleware is built without an
+      * effect. Useful when middlewares are created in a pure context, e.g.
+      * one per route or endpoint.
+      *
+      * @note [[build]] uses the tracer from [[ServerMiddleware.tracer]];
+      *       prefer that one, so spans keep this library's instrumentation
+      *       scope, unless you have a reason to deviate from it.
+      *
+      * @return a middleware that can wrap [[org.http4s.HttpApp `HttpApp`]],
+      *         [[org.http4s.HttpRoutes `HttpRoutes`]], and arbitrary
+      *         [[org.http4s.Http `Http`]] instances to add tracing
+      */
+    def buildWithTracer(tracer: Tracer[F]): ServerMiddleware[F] =
+      new Impl(
         tracerF = tracer,
         spanDataProvider = spanDataProvider,
         errorClassifier = errorClassifier,
@@ -272,6 +282,18 @@ object ServerMiddleware {
         perRequestTracingFilter = perRequestTracingFilter,
       )
   }
+
+  /** @return the tracer that [[Builder.build]] uses: one with this
+    *         library's instrumentation scope (name, version and schema URL).
+    *         Acquire it once and pass it to [[Builder.buildWithTracer]] to
+    *         build any number of middlewares without an effect.
+    */
+  def tracer[F[_]](implicit tracerProvider: TracerProvider[F]): F[Tracer[F]] =
+    tracerProvider
+      .tracer("org.http4s.otel4s.middleware.server")
+      .withVersion(org.http4s.otel4s.middleware.BuildInfo.version)
+      .withSchemaUrl("https://opentelemetry.io/schemas/1.30.0")
+      .get
 
   /** @return a [[`Builder`]] that uses the given [[`SpanDataProvider`]]
     * @see [[ServerSpanDataProvider.openTelemetry]] for creating OpenTelemetry-
