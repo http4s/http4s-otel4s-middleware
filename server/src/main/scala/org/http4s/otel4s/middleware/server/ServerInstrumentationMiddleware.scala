@@ -18,6 +18,7 @@ package org.http4s.otel4s.middleware.server
 
 import cats.effect.Outcome
 import cats.effect.Ref
+import cats.effect.Resource
 import cats.effect.Temporal
 import cats.effect.syntax.all._
 import cats.syntax.all._
@@ -35,10 +36,9 @@ import org.http4s.otel4s.middleware.metrics.server.ServerMetricsRecorder
 import org.typelevel.otel4s.Attributes
 import org.typelevel.otel4s.context.ContextManager
 import org.typelevel.otel4s.metrics.MeterProvider
-import org.typelevel.otel4s.trace.Span
 import org.typelevel.otel4s.trace.SpanFinalizer
+import org.typelevel.otel4s.trace.SpanHandle
 import org.typelevel.otel4s.trace.SpanKind
-import org.typelevel.otel4s.trace.SpanOps
 import org.typelevel.otel4s.trace.StatusCode
 import org.typelevel.otel4s.trace.Tracer
 
@@ -104,7 +104,7 @@ private[server] final class ServerInstrumentationMiddleware[
   private def startSpan(
       request: Request[F],
       start: ExchangeCompletion.Started,
-  ): F[(SpanOps.Res[F], F[Unit])] = {
+  ): F[SpanHandle[F]] = {
     val provider = tracingConfig.spanDataProvider
     val noBody = request.withBodyStream(Stream.empty)
     val shared = provider.processSharedData(noBody)
@@ -115,8 +115,7 @@ private[server] final class ServerInstrumentationMiddleware[
       .withStartTimestamp(start.timestamp)
       .withFinalizationStrategy(SpanFinalizer.Strategy.empty)
       .build
-      .resource
-      .allocated
+      .startUnmanagedHandle
   }
 
   private def startExchange(
@@ -126,23 +125,23 @@ private[server] final class ServerInstrumentationMiddleware[
       traced: Boolean,
   ): F[Exchange[F]] = for {
     start <- ExchangeCompletion.started[F]
-    allocated <-
+    handle <-
       if (traced) startSpan(request, start).map(_.some)
-      else none[(SpanOps.Res[F], F[Unit])].pure[F]
-    runInContext <- allocated.fold(ContextManager[F].captureScope) { case (res, _) =>
-      res.trace(ContextManager[F].captureScope)
+      else none[SpanHandle[F]].pure[F]
+    runInContext <- handle.fold(ContextManager[F].captureScope) { span =>
+      span.trace(ContextManager[F].captureScope)
     }
     response <- Ref.of[F, Option[Response[F]]](None)
-    tracing = allocated.map { case (res, release) =>
-      new TraceRecording(res.span, release, response, prelude, tracingConfig)
+    tracing = handle.map { span =>
+      new TraceRecording(span, response, prelude, tracingConfig)
     }
     recording <- Temporal[F].unit
       .flatMap { _ =>
         if (metered) runInContext(recorder.start(request, prelude)).map(_.some)
         else none[ServerMetricsRecorder.Exchange[F]].pure[F]
       }
-      .onError { case _ =>
-        runInContext(allocated.traverse_ { case (_, release) => release })
+      .onError { case error =>
+        runInContext(handle.traverse_(_.complete(Resource.ExitCase.Errored(error))))
       }
     completion <- ExchangeCompletion.create[F](
       start,
@@ -174,14 +173,14 @@ private[server] object ServerInstrumentationMiddleware {
 
   /** Records response attributes and ends the span, including when a callback fails. */
   private final class TraceRecording[F[_]: Temporal](
-      span: Span[F],
-      release: F[Unit],
+      handle: SpanHandle[F],
       response: Ref[F, Option[Response[F]]],
       request: RequestPrelude,
       config: ServerTracingConfig,
   ) {
     def finish(terminal: ExchangeCompletion.Terminal): F[Unit] = {
       val provider = config.spanDataProvider
+      val span = handle.span
       (for {
         result <- response.get
         statusError = result.exists(r => config.errorClassifier.isError(request, r.responsePrelude))
@@ -193,7 +192,13 @@ private[server] object ServerInstrumentationMiddleware {
         _ <- span.addAttributes(attributes)
         _ <- span.setStatus(StatusCode.Error).whenA(statusError || terminal.error.nonEmpty)
         _ <- terminal.error.traverse_(cause => span.recordException(cause))
-      } yield ()).guarantee(release)
+      } yield ()).guarantee(
+        handle.complete(
+          terminal.error.fold[Resource.ExitCase](Resource.ExitCase.Succeeded)(
+            Resource.ExitCase.Errored(_)
+          )
+        )
+      )
     }
   }
 
