@@ -27,11 +27,9 @@ import org.http4s.Response
 import org.http4s.otel4s.middleware.metrics.server.ServerMetricsConfig
 import org.http4s.otel4s.middleware.server.ServerInstrumentation
 import org.http4s.otel4s.middleware.server.ServerTracingConfig
-import org.http4s.otel4s.middleware.trace.SpanDataProvider
 import org.http4s.otel4s.middleware.trace.redact.HeaderRedactor
 import org.http4s.otel4s.middleware.trace.redact.PathRedactor
 import org.http4s.otel4s.middleware.trace.redact.QueryRedactor
-import org.http4s.otel4s.middleware.trace.server.ServerMiddleware
 import org.http4s.otel4s.middleware.trace.server.ServerSpanDataProvider
 import org.http4s.syntax.literals._
 import org.typelevel.ci.CIStringSyntax
@@ -184,137 +182,6 @@ class ServerInstrumentationAttributesTest extends CatsEffectSuite {
           }
         }
       }
-    }
-  }
-
-  private val callerRequest = Request[IO](uri = uri"/items")
-    .putHeaders(
-      "Host" -> "example.test",
-      "Forwarded" -> "for=\"192.0.2.2:23456\";proto=https;host=example.test",
-      "X-Forwarded-For" -> "192.0.2.3",
-      "User-Agent" -> "test-client",
-    )
-    .withAttribute(
-      Request.Keys.ConnectionInfo,
-      Request.Connection(
-        SocketAddress(ip"127.0.0.1", port"8443"),
-        SocketAddress(ip"192.0.2.1", port"12345"),
-        secure = true,
-      ),
-    )
-
-  private val baseProvider = ServerSpanDataProvider.openTelemetry(
-    new PathRedactor.NeverRedact with QueryRedactor.NeverRedact {}
-  )
-  private val privateProvider =
-    baseProvider.optIntoClientPort.optOutOfClientAddress.optOutOfNetworkPeerAddress.optOutOfUserAgentOriginal
-  private val baseAttributes = Attributes(
-    HttpAttributes.HttpRequestMethod("GET"),
-    UrlAttributes.UrlPath("/items"),
-    UrlAttributes.UrlScheme("https"),
-    NetworkAttributes.NetworkProtocolVersion("1.1"),
-    ServerAttributes.ServerAddress("example.test"),
-    ServerAttributes.ServerPort(443L),
-  )
-  private val clientAttributes = Attributes(
-    ClientAttributes.ClientAddress("192.0.2.2"),
-    ClientAttributes.ClientPort(23456L),
-  )
-  private val peerAttributes = Attributes(
-    NetworkAttributes.NetworkPeerAddress("192.0.2.1"),
-    NetworkAttributes.NetworkPeerPort(12345L),
-  )
-  private val userAgentAttributes = Attributes(UserAgentAttributes.UserAgentOriginal("test-client"))
-  private val privateSpanAttributes = baseAttributes ++ Attributes(
-    HttpAttributes.HttpResponseStatusCode(200L)
-  )
-
-  private def assertRequestAttributes(
-      provider: SpanDataProvider,
-      callerAttributes: Attributes,
-  ): Unit =
-    assertEquals(
-      provider.requestAttributes(callerRequest, provider.processSharedData(callerRequest)),
-      baseAttributes ++ callerAttributes,
-    )
-
-  test("server provider records caller attributes by default and client port when opted in") {
-    assertRequestAttributes(
-      baseProvider,
-      Attributes(
-        ClientAttributes.ClientAddress("192.0.2.2")
-      ) ++ peerAttributes ++ userAgentAttributes,
-    )
-    assertRequestAttributes(
-      baseProvider.optIntoClientPort,
-      clientAttributes ++ peerAttributes ++ userAgentAttributes,
-    )
-  }
-
-  test(
-    "client address opt-out preserves peer and user agent and overrides client port in either order"
-  ) {
-    assertRequestAttributes(
-      baseProvider.optIntoClientPort.optOutOfClientAddress,
-      peerAttributes ++ userAgentAttributes,
-    )
-    assertRequestAttributes(
-      baseProvider.optOutOfClientAddress.optIntoClientPort,
-      peerAttributes ++ userAgentAttributes,
-    )
-  }
-
-  test("peer address opt-out preserves client address, client port, and user agent") {
-    assertRequestAttributes(
-      baseProvider.optIntoClientPort.optOutOfNetworkPeerAddress,
-      clientAttributes ++ userAgentAttributes,
-    )
-  }
-
-  test("user agent opt-out preserves client and peer attributes") {
-    assertRequestAttributes(
-      baseProvider.optIntoClientPort.optOutOfUserAgentOriginal,
-      clientAttributes ++ peerAttributes,
-    )
-  }
-
-  test("ServerInstrumentation omits all caller attributes when opted out") {
-    OpenTelemetrySdkTestkit.inMemory[IO]().use { kit =>
-      implicit val meterProvider: MeterProvider[IO] = kit.meterProvider
-      implicit val contextManager: ContextManager[IO] = kit.contextManager
-      implicit val tracerProvider: TracerProvider[IO] = kit.tracerProvider
-      assertRequestAttributes(privateProvider, Attributes.empty)
-      for {
-        middleware <- ServerInstrumentation.middleware[IO](
-          ServerMetricsConfig.default,
-          ServerTracingConfig(privateProvider),
-        )
-        response <- middleware(HttpApp[IO](_ => IO.pure(Response[IO]())))(callerRequest)
-        _ <- response.body.compile.drain
-        spans <- kit.finishedSpans
-      } yield SpanExpectations
-        .checkAllDistinct(
-          spans,
-          SpanExpectation.server("GET").attributesExact(privateSpanAttributes),
-        )
-        .fold(m => fail(SpanExpectations.format(m)), identity)
-    }
-  }
-
-  test("ServerMiddleware omits all caller attributes when opted out") {
-    OpenTelemetrySdkTestkit.inMemory[IO]().use { kit =>
-      implicit val tracerProvider: TracerProvider[IO] = kit.tracerProvider
-      for {
-        middleware <- ServerMiddleware.builder[IO](privateProvider).build
-        response <- middleware.wrapHttpApp(HttpApp[IO](_ => IO.pure(Response[IO]())))(callerRequest)
-        _ <- response.body.compile.drain
-        spans <- kit.finishedSpans
-      } yield SpanExpectations
-        .checkAllDistinct(
-          spans,
-          SpanExpectation.server("GET").attributesExact(privateSpanAttributes),
-        )
-        .fold(m => fail(SpanExpectations.format(m)), identity)
     }
   }
 }

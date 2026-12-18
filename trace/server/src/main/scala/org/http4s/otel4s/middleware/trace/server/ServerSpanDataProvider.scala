@@ -29,12 +29,9 @@ import org.typelevel.otel4s.Attributes
 /** Utility for creating built-in [[`SpanDataProvider`]]s for a server. */
 object ServerSpanDataProvider {
 
-  /** `Attribute` emission configuration. */
-  private[this] final case class AttributeConfig(
+  /** Opt-In `Attribute` configuration. */
+  private[this] final case class OptIn(
       clientPort: Boolean = false,
-      excludeClientAddress: Boolean = false,
-      excludeNetworkPeerAddress: Boolean = false,
-      excludeUserAgentOriginal: Boolean = false,
       httpRequestHeaders: Option[HeaderRedactor] = None,
       httpResponseHeaders: Option[HeaderRedactor] = None,
   )
@@ -67,23 +64,6 @@ object ServerSpanDataProvider {
     /** Opts into providing the `client.port` `Attribute` for spans. */
     def optIntoClientPort: SpanDataProvider with OpenTelemetryBuilder
 
-    /** Stops providing the `client.address` and `client.port` `Attribute`s for spans.
-      * Takes precedence over `optIntoClientPort`, regardless of call order.
-      * Use `optOutOfNetworkPeerAddress` as well to omit the caller's address on direct connections.
-      * Header capture is configured separately.
-      */
-    def optOutOfClientAddress: SpanDataProvider with OpenTelemetryBuilder
-
-    /** Stops providing the `network.peer.address` and `network.peer.port` `Attribute`s for spans.
-      * Behind a proxy, these attributes describe the proxy rather than the original caller.
-      */
-    def optOutOfNetworkPeerAddress: SpanDataProvider with OpenTelemetryBuilder
-
-    /** Stops providing the `user_agent.original` `Attribute` for spans.
-      * Header capture is configured separately.
-      */
-    def optOutOfUserAgentOriginal: SpanDataProvider with OpenTelemetryBuilder
-
     /** Opts into providing the `http.request.header.<key>` `Attribute`s for
       * spans, the headers for which will be redacted by the given `redactor`.
       */
@@ -103,7 +83,7 @@ object ServerSpanDataProvider {
   private[this] final class OtelProvider(
       pathAndQueryRedactor: PathAndQueryRedactor,
       routeClassifier: RouteClassifier,
-      attributeConfig: AttributeConfig,
+      optIn: OptIn,
       knownMethods: Set[Method],
   ) extends SpanDataProvider
       with OpenTelemetryBuilder {
@@ -143,25 +123,20 @@ object ServerSpanDataProvider {
       // `server.port` handled later with server.address
       b ++= TypedServerTraceAttributes.urlQuery(request.uri.query, pathAndQueryRedactor)
       // `client.port` handled here (see below)
-      if (!attributeConfig.excludeClientAddress) {
-        if (attributeConfig.clientPort) {
-          TypedServerTraceAttributes.clientAddressAndPortForBuilder(request, forwarded)(b)
-        } else b ++= TypedServerTraceAttributes.clientAddress(request, forwarded)
-      }
-      if (!attributeConfig.excludeNetworkPeerAddress) {
-        request.remote.foreach { socketAddress =>
-          b += TypedServerTraceAttributes.networkPeerAddress(socketAddress.host)
-          b += TypedServerTraceAttributes.networkPeerPort(socketAddress.port)
-        }
+      if (optIn.clientPort) {
+        TypedServerTraceAttributes.clientAddressAndPortForBuilder(request, forwarded)(b)
+      } else b ++= TypedServerTraceAttributes.clientAddress(request, forwarded)
+      request.remote.foreach { socketAddress =>
+        b += TypedServerTraceAttributes.networkPeerAddress(socketAddress.host)
+        b += TypedServerTraceAttributes.networkPeerPort(socketAddress.port)
       }
       b += TypedServerTraceAttributes.networkProtocolVersion(request.httpVersion)
       // `server.port` handled here (see above)
       TypedServerTraceAttributes.serverAddressAndPortForBuilder(request, forwarded, scheme)(b)
-      if (!attributeConfig.excludeUserAgentOriginal)
-        b ++= TypedServerTraceAttributes.userAgentOriginal(request.headers)
+      b ++= TypedServerTraceAttributes.userAgentOriginal(request.headers)
       // `client.port` handled earlier with `client.address`
       // `http.request.body.size` not available to opt into at this time
-      attributeConfig.httpRequestHeaders.foreach { redactor =>
+      optIn.httpRequestHeaders.foreach { redactor =>
         TypedServerTraceAttributes
           .httpRequestHeadersForBuilder(request.headers, redactor)(b)
       }
@@ -184,7 +159,7 @@ object ServerSpanDataProvider {
       // which the caller invokes only for statuses it considers to be errors;
       // `error.type` for a `Throwable` is provided by `exceptionAttributes`
       b += TypedServerTraceAttributes.httpResponseStatusCode(response.status)
-      attributeConfig.httpResponseHeaders.foreach { redactor =>
+      optIn.httpResponseHeaders.foreach { redactor =>
         TypedServerTraceAttributes
           .httpResponseHeadersForBuilder(response.headers, redactor)(b)
       }
@@ -200,13 +175,13 @@ object ServerSpanDataProvider {
 
     private[this] def copy(
         routeClassifier: RouteClassifier = this.routeClassifier,
-        attributeConfig: AttributeConfig = this.attributeConfig,
+        optIn: OptIn = this.optIn,
         knownMethods: Set[Method] = this.knownMethods,
     ): OtelProvider =
       new OtelProvider(
         this.pathAndQueryRedactor,
         routeClassifier,
-        attributeConfig,
+        optIn,
         knownMethods,
       )
     def withKnownMethods(methods: Set[Method]): OtelProvider =
@@ -215,17 +190,11 @@ object ServerSpanDataProvider {
     def withRouteClassifier(routeClassifier: RouteClassifier): OtelProvider =
       copy(routeClassifier = routeClassifier)
     def optIntoClientPort: OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(clientPort = true))
-    def optOutOfClientAddress: OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(excludeClientAddress = true))
-    def optOutOfNetworkPeerAddress: OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(excludeNetworkPeerAddress = true))
-    def optOutOfUserAgentOriginal: OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(excludeUserAgentOriginal = true))
+      copy(optIn = optIn.copy(clientPort = true))
     def optIntoHttpRequestHeaders(redactor: HeaderRedactor): OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(httpRequestHeaders = Some(redactor)))
+      copy(optIn = optIn.copy(httpRequestHeaders = Some(redactor)))
     def optIntoHttpResponseHeaders(redactor: HeaderRedactor): OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(httpResponseHeaders = Some(redactor)))
+      copy(optIn = optIn.copy(httpResponseHeaders = Some(redactor)))
   }
 
   /** @param redactor a redactor with which to sanitize requests' path and
@@ -238,7 +207,7 @@ object ServerSpanDataProvider {
     new OtelProvider(
       redactor,
       RouteClassifier.indeterminate,
-      AttributeConfig(),
+      OptIn(),
       TypedAttributes.DefaultKnownMethods,
     )
 }
