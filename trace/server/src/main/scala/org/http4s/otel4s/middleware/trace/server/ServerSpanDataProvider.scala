@@ -31,10 +31,10 @@ object ServerSpanDataProvider {
 
   /** `Attribute` emission configuration. */
   private[this] final case class AttributeConfig(
-      clientPort: Boolean = false,
-      excludeClientAddress: Boolean = false,
-      excludeNetworkPeerAddress: Boolean = false,
-      excludeUserAgentOriginal: Boolean = false,
+      includeClientPort: Boolean = false,
+      includeClientAddress: Boolean = true,
+      includeNetworkPeerAddress: Boolean = true,
+      includeUserAgentOriginal: Boolean = true,
       httpRequestHeaders: Option[HeaderRedactor] = None,
       httpResponseHeaders: Option[HeaderRedactor] = None,
   )
@@ -143,12 +143,12 @@ object ServerSpanDataProvider {
       // `server.port` handled later with server.address
       b ++= TypedServerTraceAttributes.urlQuery(request.uri.query, pathAndQueryRedactor)
       // `client.port` handled here (see below)
-      if (!attributeConfig.excludeClientAddress) {
-        if (attributeConfig.clientPort) {
+      if (attributeConfig.includeClientAddress) {
+        if (attributeConfig.includeClientPort) {
           TypedServerTraceAttributes.clientAddressAndPortForBuilder(request, forwarded)(b)
         } else b ++= TypedServerTraceAttributes.clientAddress(request, forwarded)
       }
-      if (!attributeConfig.excludeNetworkPeerAddress) {
+      if (attributeConfig.includeNetworkPeerAddress) {
         request.remote.foreach { socketAddress =>
           b += TypedServerTraceAttributes.networkPeerAddress(socketAddress.host)
           b += TypedServerTraceAttributes.networkPeerPort(socketAddress.port)
@@ -157,7 +157,7 @@ object ServerSpanDataProvider {
       b += TypedServerTraceAttributes.networkProtocolVersion(request.httpVersion)
       // `server.port` handled here (see above)
       TypedServerTraceAttributes.serverAddressAndPortForBuilder(request, forwarded, scheme)(b)
-      if (!attributeConfig.excludeUserAgentOriginal)
+      if (attributeConfig.includeUserAgentOriginal)
         b ++= TypedServerTraceAttributes.userAgentOriginal(request.headers)
       // `client.port` handled earlier with `client.address`
       // `http.request.body.size` not available to opt into at this time
@@ -215,13 +215,13 @@ object ServerSpanDataProvider {
     def withRouteClassifier(routeClassifier: RouteClassifier): OtelProvider =
       copy(routeClassifier = routeClassifier)
     def optIntoClientPort: OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(clientPort = true))
+      copy(attributeConfig = attributeConfig.copy(includeClientPort = true))
     def optOutOfClientAddress: OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(excludeClientAddress = true))
+      copy(attributeConfig = attributeConfig.copy(includeClientAddress = false))
     def optOutOfNetworkPeerAddress: OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(excludeNetworkPeerAddress = true))
+      copy(attributeConfig = attributeConfig.copy(includeNetworkPeerAddress = false))
     def optOutOfUserAgentOriginal: OtelProvider =
-      copy(attributeConfig = attributeConfig.copy(excludeUserAgentOriginal = true))
+      copy(attributeConfig = attributeConfig.copy(includeUserAgentOriginal = false))
     def optIntoHttpRequestHeaders(redactor: HeaderRedactor): OtelProvider =
       copy(attributeConfig = attributeConfig.copy(httpRequestHeaders = Some(redactor)))
     def optIntoHttpResponseHeaders(redactor: HeaderRedactor): OtelProvider =
