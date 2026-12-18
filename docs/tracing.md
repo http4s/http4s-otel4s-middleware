@@ -42,6 +42,47 @@ QueryRedactor.RedactSensitive {}`. If paths contain sensitive data, provide a re
 masks it. Redaction changes the span attributes. The HTTP request sent to the service stays the
 same.
 
+## Personal data
+
+Server spans include `client.address`, `network.peer.address`, `network.peer.port`, and
+`user_agent.original` by default. To omit these caller attributes from both the sampler and
+finished spans, configure the server provider:
+
+```scala mdoc:silent
+import org.http4s.otel4s.middleware.trace.redact.PathRedactor
+import org.http4s.otel4s.middleware.trace.server.ServerSpanDataProvider
+
+val privateServerProvider = ServerSpanDataProvider
+  .openTelemetry(new PathRedactor.NeverRedact with QueryRedactor.RedactSensitive {})
+  .optOutOfClientAddress
+  .optOutOfNetworkPeerAddress
+  .optOutOfUserAgentOriginal
+```
+
+`optOutOfClientAddress` omits `client.address` and `client.port`. It takes precedence over
+`optIntoClientPort` in either call order. `optOutOfNetworkPeerAddress` independently omits
+`network.peer.address` and `network.peer.port`. Behind a reverse proxy, this lets you omit the
+original caller's address while keeping the proxy's address for diagnostics. On direct
+connections, the peer is the caller, so use both address opt-outs to omit the caller's IP.
+
+`optOutOfUserAgentOriginal` omits `user_agent.original` independently. All three options work
+with `ServerMiddleware` and `ServerInstrumentation` and leave other attributes unchanged.
+
+The [HTTP server semantic conventions](https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server)
+classify the default caller attributes as Recommended and `client.port` as Opt-In.
+[Recommended attributes may be disabled](https://opentelemetry.io/docs/specs/semconv/general/attribute-requirement-level/#recommended).
+Server metrics do not include these caller attributes.
+
+Header capture is configured separately. `HeaderRedactor.default` allows `Forwarded` and
+`X-Forwarded-For` unredacted, so opting into request headers with that redactor still records
+addresses as `http.request.header.*`. Use a header allowlist that excludes those headers.
+Explicitly allowing `User-Agent` also records it despite the user-agent opt-out. Custom
+providers and URL attributes can contain personal data too; these options only suppress the
+listed built-in attributes.
+
+To skip health-check spans based on a path or user agent, use a `PerRequestFilter` before span
+creation. See [Filtering and errors](filtering.md).
+
 ## Context across a request
 
 With combined client and server instrumentation, context flows like this:
