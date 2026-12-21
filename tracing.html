@@ -109,6 +109,7 @@
   <ul class="nav-list">
     <li class="level1 nav-leaf"><a href="#span-names-and-attributes">Span names and attributes</a></li>
     <li class="level1 nav-leaf"><a href="#url-and-header-redaction">URL and header redaction</a></li>
+    <li class="level1 nav-leaf"><a href="#personal-data">Personal data</a></li>
     <li class="level1 nav-leaf"><a href="#context-across-a-request">Context across a request</a></li>
     <li class="level1 nav-leaf"><a href="#response-propagation">Response propagation</a></li>
     <li class="level1 nav-leaf"><a href="#when-spans-end">When spans end</a></li>
@@ -154,6 +155,38 @@
 QueryRedactor.RedactSensitive {}</code>. If paths contain sensitive data, provide a redactor that
         masks it. Redaction changes the span attributes. The HTTP request sent to the service stays the
         same.</p>
+        
+        <h2 id="personal-data" class="section"><a class="anchor-link left" href="#personal-data"><i class="icofont-laika link">&#xef71;</i></a>Personal data</h2>
+        <p>Server spans include <code>client.address</code>, <code>network.peer.address</code>, <code>network.peer.port</code>, and
+        <code>user_agent.original</code> by default. To omit these caller attributes from both the sampler and
+        finished spans, configure the server provider:</p>
+        <pre class="keep-together pdf epub"><code class="nohighlight"><span class="keyword">import</span><span> </span><span class="identifier">org</span><span>.</span><span class="identifier">http4s</span><span>.</span><span class="identifier">otel4s</span><span>.</span><span class="identifier">middleware</span><span>.</span><span class="identifier">trace</span><span>.</span><span class="identifier">redact</span><span>.</span><span class="type-name">PathRedactor</span><span>
+</span><span class="keyword">import</span><span> </span><span class="identifier">org</span><span>.</span><span class="identifier">http4s</span><span>.</span><span class="identifier">otel4s</span><span>.</span><span class="identifier">middleware</span><span>.</span><span class="identifier">trace</span><span>.</span><span class="identifier">server</span><span>.</span><span class="type-name">ServerSpanDataProvider</span><span>
+
+</span><span class="keyword">val</span><span> </span><span class="identifier">privateServerProvider</span><span> = </span><span class="type-name">ServerSpanDataProvider</span><span>
+  .</span><span class="identifier">openTelemetry</span><span>(</span><span class="keyword">new</span><span> </span><span class="type-name">PathRedactor</span><span>.</span><span class="type-name">NeverRedact</span><span> </span><span class="keyword">with</span><span> </span><span class="type-name">QueryRedactor</span><span>.</span><span class="type-name">RedactSensitive</span><span> {})
+  .</span><span class="identifier">optOutOfClientAddress</span><span>
+  .</span><span class="identifier">optOutOfNetworkPeerAddress</span><span>
+  .</span><span class="identifier">optOutOfUserAgentOriginal</span></code></pre>
+        <p><code>optOutOfClientAddress</code> omits <code>client.address</code> and <code>client.port</code>. It takes precedence over
+        <code>optIntoClientPort</code> in either call order. <code>optOutOfNetworkPeerAddress</code> independently omits
+        <code>network.peer.address</code> and <code>network.peer.port</code>. Behind a reverse proxy, this lets you omit the
+        original caller&#39;s address while keeping the proxy&#39;s address for diagnostics. On direct
+        connections, the peer is the caller, so use both address opt-outs to omit the caller&#39;s IP.</p>
+        <p><code>optOutOfUserAgentOriginal</code> omits <code>user_agent.original</code> independently. All three options work
+        with <code>ServerMiddleware</code> and <code>ServerInstrumentation</code> and leave other attributes unchanged.</p>
+        <p>The <a href="https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server">HTTP server semantic conventions</a>
+        classify the default caller attributes as Recommended and <code>client.port</code> as Opt-In.
+        <a href="https://opentelemetry.io/docs/specs/semconv/general/attribute-requirement-level/#recommended">Recommended attributes may be disabled</a>.
+        Server metrics do not include these caller attributes.</p>
+        <p>Header capture is configured separately. <code>HeaderRedactor.default</code> allows <code>Forwarded</code> and
+        <code>X-Forwarded-For</code> unredacted, so opting into request headers with that redactor still records
+        addresses as <code>http.request.header.*</code>. Use a header allowlist that excludes those headers.
+        Explicitly allowing <code>User-Agent</code> also records it despite the user-agent opt-out. Custom
+        providers and URL attributes can contain personal data too; these options only suppress the
+        listed built-in attributes.</p>
+        <p>To skip health-check spans based on a path or user agent, use a <code>PerRequestFilter</code> before span
+        creation. See <a href="filtering.html">Filtering and errors</a>.</p>
         
         <h2 id="context-across-a-request" class="section"><a class="anchor-link left" href="#context-across-a-request"><i class="icofont-laika link">&#xef71;</i></a>Context across a request</h2>
         <p>With combined client and server instrumentation, context flows like this:</p>
